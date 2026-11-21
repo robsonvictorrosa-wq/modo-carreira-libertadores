@@ -17,12 +17,14 @@ function strength(xi){const by=s=>xi.filter(p=>sec(p)===s);const fb=(arr,alt)=>a
   DEF:avg(fb(by('DEF'),xi).map(p=>0.55*st(p,'defense')+0.3*st(p,'physical')+0.15*st(p,'pace'))),
   MID:avg(fb(by('MID'),xi).map(midW)),
   ATT:avg(fb(by('ATT'),xi).map(p=>0.5*st(p,'shooting')+0.25*st(p,'pace')+0.25*st(p,'dribbling')))};}
-// Exibição: escala os atributos na proporção overall atual / overall de importação (evolução).
-// playMatch NÃO usa isto — o motor continua com os atributos originais até decisão explícita.
-function alignStats(p){const base=+p.base_overall||0,cur=+p.overall||0;if(!p||!p.stats||!base||!cur||cur===base)return p;
+// Evolução (Robson 21/11): escala os atributos na proporção overall atual / overall de importação.
+// O MOTOR usa isto (playMatch alinha XI e banco na entrada); a exibição usa a mesma função (teamStrength).
+function alignStats(p){if(!p)return p;const base=+p.base_overall||0,cur=+p.overall||0;if(!p.stats||!base||!cur||cur===base)return p;
  const m=cur/base,st={};for(const k in p.stats)st[k]=Math.max(1,Math.min(99,Math.round((+p.stats[k]||0)*m)));
  return {...p,stats:st};}
 function strengthLive(xi){return strength((xi||[]).map(alignStats));}
+// Força exata que o motor usa: atributos alinhados ao overall atual -> encaixe na vaga -> forma da formação.
+function teamStrength(T){const f=TT.FORMS[T.formation]?T.formation:'4-3-3';const lu=TT.lineup((T.xi||[]).map(alignStats),f,T.slotted);return applyShape(strength(lu.map(x=>TT.effective(x.p,x.slot))),f);}
 function applyShape(s,formation){const c=FORMATIONS[formation]||FORMATIONS['4-3-3'];const o={GK:s.GK,DEF:s.DEF,MID:s.MID,ATT:s.ATT};
  o.DEF*=1+.012*(c.DEF-4);o.MID*=1+.01*(c.MID-4);o.ATT*=1+.015*(c.ATT-2);return o;}
 const poisson=(l,r)=>{let L=Math.exp(-l),k=0,p=1;do{k++;p*=r();}while(p>L);return Math.min(k-1,9);};
@@ -52,6 +54,8 @@ function rate(s,p,gf,ga){const S=sec(p),f=clamp(s.min/90,.15,1);let v;
 // gols do mandante mais concentrados no 2º tempo e notas do visitante caem um pouco no 2º tempo (cansaço). Efeito moderado.
 const altD=(H,A)=>H.neutral?0:Math.max(0,((+H.alt||0)-Math.max(+A.alt||0,1000))/1000);
 function playMatch(H,A,r=Math.random){ // H/A = {club_id,xi,bench?,form,alt?}
+ // Robson 21/11: o motor usa o overall atual (evolução) — atributos escalados por alignStats para XI e banco
+ H={...H,xi:(H.xi||[]).map(alignStats),bench:(H.bench||[]).map(alignStats)};A={...A,xi:(A.xi||[]).map(alignStats),bench:(A.bench||[]).map(alignStats)};
  // formação: cada titular rende conforme o encaixe na vaga (fora de posição rende menos) e o setor conta pela vaga
  const plan=T=>{const f=TT.FORMS[T.formation]?T.formation:'4-3-3';const lu=TT.lineup(T.xi,f,T.slotted);const s=strength(lu.map(x=>TT.effective(x.p,x.slot)));const c=TT.FORMATIONS[f];
   s.DEF*=1+.012*(c.DEF-4);s.MID*=1+.01*(c.MID-4);s.ATT*=1+.015*(c.ATT-2);return {f,lu,s,fit:TT.sectorFit(lu),tac:TT.norm(T.tactics),tk:TT.takers(T.xi,T.takers)};};
@@ -60,7 +64,7 @@ function playMatch(H,A,r=Math.random){ // H/A = {club_id,xi,bench?,form,alt?}
  const events=[],pr={},S0={},on={},teams=[[H,hg,ag,xH],[A,ag,hg,xA]];
  const mk=(p,T,i,o)=>{pr[p.id]={g:0,a:0};S0[p.id]={club:T.club_id,in:i,out:o,min:0,g:0,a:0,sh:0,sot:0,kp:0,pa:0,pac:0,dr:0,drs:0,tk:0,it:0,cl:0,rc:0,lost:0,fc:0,yc:0,rd:0,og:0,pkm:0,svd:0,svs:0,cla:0,lbs:0,ga:0,err:0,pks:0,noise:0};};
  const subs={};for(const [T] of teams){T.xi.forEach(p=>mk(p,T,0,90));subs[T.club_id]=[];
-  const bench=(T.bench||[]).filter(p=>p.overall&&!T.xi.includes(p)).sort((a,b)=>b.overall-a.overall).slice(0,9);const n=bench.length?Math.min(bench.length,[2,3,3,4,5][Math.floor(r()*5)]):0;const used=new Set();
+  const bench=(T.bench||[]).filter(p=>p.overall&&!T.xi.some(x=>x.id===p.id)).sort((a,b)=>b.overall-a.overall).slice(0,9);const n=bench.length?Math.min(bench.length,[2,3,3,4,5][Math.floor(r()*5)]):0;const used=new Set();
   for(let k=0;k<n;k++){const min=55+Math.floor(r()*31);const outs=T.xi.filter(p=>sec(p)!=='GK'&&S0[p.id].out===90&&S0[p.id].in===0);if(!outs.length)break;
    const o=outs[Math.floor(r()*outs.length)];const cand=bench.filter(p=>!used.has(p)&&sec(p)===sec(o));const inn=(cand.length?cand:bench.filter(p=>!used.has(p)&&sec(p)!=='GK'))[0];if(!inn)break;used.add(inn);
    S0[o.id].out=min;mk(inn,T,min,90);subs[T.club_id].push({min,out:o.id,in:inn.id,inn});}}
@@ -107,4 +111,4 @@ function playMatch(H,A,r=Math.random){ // H/A = {club_id,xi,bench?,form,alt?}
 function schedule(ids,r=Math.random){const t=[...ids];for(let i=t.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[t[i],t[j]]=[t[j],t[i]];}if(t.length%2)t.push(null);
  const n=t.length,rounds=[];let arr=[...t];for(let k=0;k<n-1;k++){const m=[];for(let i=0;i<n/2;i++){const a=arr[i],b=arr[n-1-i];if(a!=null&&b!=null)m.push(k%2&&i===0?[b,a]:[a,b]);}rounds.push(m);arr=[arr[0],arr[n-1],...arr.slice(1,n-1)];}
  return rounds.concat(rounds.map(m=>m.map(([a,b])=>[b,a])));}
-module.exports={FORMATIONS,autoXI,strength,alignStats,strengthLive,applyShape,expected,playMatch,schedule,sec};
+module.exports={FORMATIONS,autoXI,strength,alignStats,strengthLive,teamStrength,applyShape,expected,playMatch,schedule,sec};
