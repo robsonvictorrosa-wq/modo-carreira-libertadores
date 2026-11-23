@@ -78,3 +78,8 @@ Cada sala tem seu próprio universo: quando um jogador muda de clube, a sala gua
 
 ## Desempenho
 Universo em memória, gravações em lote (unnest) e processamento só quando a rodada avança.
+
+## Clubes eliminados (Robson 23/11)
+- Eliminado = 25º ao 40º quando a fase de liga termina (rodada 39 disputada, tabela com punições, a mesma que monta os playoffs) ou quem perde um confronto do mata-mata (playoffs, oitavas, quartas, semi, final).
+- Clube eliminado (humano ou IA) não dá lance em nenhum leilão e não participa do mercado: não faz, aceita nem contrapropõe propostas, não compra, não vende, não contrata livres, não dispensa/rescinde e não coloca jogador à venda. Ninguém faz proposta pelos jogadores dele, e a IA não negocia com ele. Pode só recusar/retirar propostas antigas.
+- Transferências já concluídas continuam valendo. Temporada nova: ninguém começa eliminado.

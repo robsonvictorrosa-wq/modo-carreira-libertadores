@@ -47,4 +47,14 @@ function winners(prev,stage){return prev.filter(m=>m.stage===stage&&m.winner).ma
 // define vencedor de um confronto após o jogo decisivo. ms = jogos do confronto (1 ou 2), last = jogo recém-disputado
 function decideTie(ms,last,r=Math.random){const a=last.home,b=last.away;let ga=0,gb=0;for(const m of ms){if(m.home===a){ga+=m.hg;gb+=m.ag}else{ga+=m.ag;gb+=m.hg}}
  if(ga!==gb)return {winner:ga>gb?a:b,agg:[ga,gb],pens:null};const p=penalties(r);return {winner:p[0]>p[1]?a:b,agg:[ga,gb],pens:p.join('-')};}
-module.exports={CFG,CF,get CLUBS(){return CLUBS},loadClubs,virtualSquad,STAGE_NAMES,plan,LEAGUE_ROUNDS,TURNO1_END,standings,penalties,koMatches,winners,decideTie,BRACKET};
+// Robson 23/11: clubes eliminados não participam do leilão nem do mercado.
+// Eliminado = (a) fase de liga encerrada (todos os jogos da liga disputados) e posição final > PLAYIN_TO (25º–40º),
+// usando a mesma tabela (com punições) que monta os playoffs; ou (b) perdeu um confronto de mata-mata (jogo decisivo com winner definido).
+// Retorna Map clube -> {stage, pos?, reason}. Temporada nova (competição nova) = ninguém eliminado.
+function eliminatedFrom(matches,clubIds,nameOf=id=>String(id),pen){const out=new Map();const ms=matches||[];
+ const lg=ms.filter(m=>(m.stage||'league')==='league');const LR=LEAGUE_ROUNDS();
+ const leagueDone=ms.some(m=>m.stage&&m.stage!=='league')||(lg.length>0&&lg.every(m=>m.played)&&lg.some(m=>+m.round===LR));
+ if(leagueDone)for(const t of standings(lg,clubIds,nameOf,pen))if(t.pos>CFG.PLAYIN_TO)out.set(t.club_id,{stage:'league',pos:t.pos,reason:`${t.pos}º na fase de liga (só até o ${CFG.PLAYIN_TO}º se classifica)`});
+ for(const m of ms){if(!m.winner||(m.stage||'league')==='league')continue;const loser=+m.winner===+m.home?m.away:m.home;if(loser!=null&&!out.has(loser))out.set(loser,{stage:m.stage,reason:'eliminado '+({playin:'nos playoffs',r16:'nas oitavas de final',qf:'nas quartas de final',sf:'na semifinal',final:'na final'}[m.stage]||'no mata-mata')});}
+ return out;}
+module.exports={eliminatedFrom,CFG,CF,get CLUBS(){return CLUBS},loadClubs,virtualSquad,STAGE_NAMES,plan,LEAGUE_ROUNDS,TURNO1_END,standings,penalties,koMatches,winners,decideTie,BRACKET};

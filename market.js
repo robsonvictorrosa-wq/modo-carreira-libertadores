@@ -10,6 +10,15 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
  const repOf=c=>X.rep(c,L);const la=c=>L.get(c.league_id)?.attr||60;
  // ---------- janela ----------
  async function mainComp(db,room){return (await db.query('SELECT * FROM competitions WHERE room_id=$1 AND season=$2 ORDER BY rounds_total DESC,id LIMIT 1',[room.id,room.season])).rows[0];}
+ // Robson 23/11: clubes eliminados (25º+ da fase de liga quando ela termina, ou quem perdeu um confronto do mata-mata) não participam do mercado nem do leilão
+ const ELC=new Map();
+ async function eliminated(db,room){const comp=await mainComp(db,room);if(!comp)return new Map();const k=comp.id+':'+comp.current_round;const h=ELC.get(room.id);if(h&&h.k===k&&Date.now()-h.t<60000)return h.v;
+  const ms=(await db.query('SELECT round,home,away,hg,ag,played,stage,leg,tie,winner FROM matches WHERE comp_id=$1',[comp.id])).rows;
+  const pen=new Map((await db.query('SELECT club_id,penalty_pts FROM room_clubs WHERE room_id=$1 AND penalty_pts<>0',[room.id])).rows.map(x=>[x.club_id,x.penalty_pts]));
+  const LB=require('./libertadores');const v=LB.eliminatedFrom(ms,LB.CLUBS,clubName,pen);ELC.set(room.id,{k,t:Date.now(),v});return v;}
+ const ELIM_MKT='Seu clube foi eliminado: não pode participar do mercado de transferências.';
+ const elimOther=id=>`O ${clubName(id)} foi eliminado: não participa do mercado de transferências (não compra, não vende e não recebe propostas).`;
+ async function noElim(db,room,mine,others=[]){const E=await eliminated(db,room);if(mine!=null&&E.has(+mine))throw fail(ELIM_MKT);for(const o of others)if(o!=null&&E.has(+o))throw fail(elimOther(+o));}
  // calendário: leilão (admins) -> mercado aberto com prazo (horário de Brasília) -> fechado. Fora disso, fechado.
  const CAL_LBL={pre:'pré-temporada',mid:'meio da fase de liga',end:'fim da fase de liga'};
  const brt=d=>new Date(d).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace(',','');
@@ -46,7 +55,7 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
   await c.query('UPDATE rooms SET version=version+1 WHERE id=$1',[room.id]);return d;}
  // Robson 04/11: jogador em leilão aberto não pode ser negociado pelo mercado
  async function inAuction(db,room,pid){const {rows:[x]}=await db.query("SELECT 1 FROM auction_lots l JOIN rooms r ON r.id=l.room_id WHERE l.room_id=$1 AND l.season=$2 AND l.player_id=$3 AND l.status='open' AND (r.auction_open OR (l.stage='surpresa' AND now()>=COALESCE(l.opens_at,now()) AND now()<COALESCE(l.closes_at,now()+interval '1 day'))) LIMIT 1",[room.id,room.season,pid]);return !!x;}
- async function execute(db,room,t){if(!/^(leilão|decisão)/.test(t.kind||'')&&await inAuction(db,room,t.pid))throw fail('Jogador está no leilão: não pode ser negociado pelo mercado enquanto o leilão estiver aberto');const p=await R.player(db,room.id,t.pid);const day=room.market_day;
+ async function execute(db,room,t){if(!/^decisão/.test(t.kind||'')){const E=await eliminated(db,room);if(E.has(+t.to))throw fail(/^leilão/.test(t.kind||'')?`O ${clubName(t.to)} foi eliminado: não pode participar do leilão.`:elimOther(t.to));if(!/^leilão/.test(t.kind||'')&&E.has(+t.from))throw fail(elimOther(t.from));}if(!/^(leilão|decisão)/.test(t.kind||'')&&await inAuction(db,room,t.pid))throw fail('Jogador está no leilão: não pode ser negociado pelo mercado enquanto o leilão estiver aberto');const p=await R.player(db,room.id,t.pid);const day=room.market_day;
   const prev=(await db.query('SELECT * FROM room_players WHERE room_id=$1 AND player_id=$2',[room.id,t.pid])).rows[0]||{none:true};
   const contract=t.loan?p.contract_end:room.season+(t.years||3);
   await db.query(`INSERT INTO room_players(room_id,player_id,club_id,wage,contract_end,morale,wants_out,listed,loan_from,release_clause,role) VALUES($1,$2,$3,$4,$5,75,false,false,$6,NULL,$7)
@@ -74,14 +83,15 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
   const summer=win.days===4;const pBuy=summer?0.55:0.25;
   // índice por setor+gênero ordenado por OVR
   const dism=new Set((await db.query('SELECT player_id FROM room_players WHERE room_id=$1 AND club_id=ANY($2::int[])',[room.id,[FREE.M,FREE.F].filter(Boolean)])).rows.map(x=>x.player_id));
-  const idx={};for(const p of W.players.values()){const c=W.clubs.get(p.club_id);if(!c||AUC.has(p.id)||!inGame(p.id)||!(LIB.has(p.club_id)||(isFree(p.club_id)&&dism.has(p.id)))||hum.has(p.club_id)||p.loan_from)continue;const k=c.gender+S.sec(p);(idx[k]=idx[k]||[]).push(p);}
+  const ELM=await eliminated(db,room);// Robson 23/11: IA não compra de nem vende para clube eliminado
+  const idx={};for(const p of W.players.values()){const c=W.clubs.get(p.club_id);if(!c||AUC.has(p.id)||ELM.has(p.club_id)||!inGame(p.id)||!(LIB.has(p.club_id)||(isFree(p.club_id)&&dism.has(p.id)))||hum.has(p.club_id)||p.loan_from)continue;const k=c.gender+S.sec(p);(idx[k]=idx[k]||[]).push(p);}
   for(const k in idx)idx[k].sort((a,b)=>a.overall-b.overall);
   const lower=(a,v)=>{let l=0,h=a.length;while(l<h){const m=(l+h)>>1;if(a[m].overall<v)l=m+1;else h=m;}return l;};
   const move=(p,from,to,fee,wage,kind,loan)=>{const fc=W.clubs.get(from),tc=W.clubs.get(to);if(fc){const i=fc.squad.indexOf(p);if(i>=0)fc.squad.splice(i,1);}if(tc)tc.squad.push(p);tc&&tc.squad.sort((a,b)=>b.overall-a.overall);
    if(fee&&tc)tc.budget-=fee;if(fee&&fc&&!isFree(from))fc.budget+=fee;if(fc)fc.wage_bill-=p.wage||0;p.wage=wage;if(tc)tc.wage_bill+=wage;p.club_id=to;moved.add(p.id);touched.add(from);touched.add(to);
    rows.push({pid:p.id,from,to,fee,wage,kind,loan:loan?from:null,contract:loan?p.contract_end:room.season+(p.age>=31?1:p.age>=28?2:p.age<=21?5:4)});};
   const RES=await reservedMap(db,room.id);const av=c=>c.budget-(RES.get(c.id)||0);
-  const bots=[...W.clubs.values()].filter(c=>LIB.has(c.id)&&!hum.has(c.id)&&!isFree(c.id)&&c.kind!=='special'&&c.squad.length);
+  const bots=[...W.clubs.values()].filter(c=>LIB.has(c.id)&&!hum.has(c.id)&&!ELM.has(c.id)&&!isFree(c.id)&&c.kind!=='special'&&c.squad.length);
   for(const c of bots.sort(()=>rnd()-.5)){if(win.pre){if((win.signed?.get(c.id)||0)>=PRE_NEED)continue;}else if(rnd()>pBuy)continue;const n=c.squad.length;
    if(n>=X.BOT_MAX_SQ){const out=[...c.squad].filter(p=>!moved.has(p.id)&&!p.loan_from).sort((a,b)=>(a.overall-(a.age>=31?3:0))-(b.overall-(b.age>=31?3:0)))[0];
     if(!win.pre||!out)continue;const mv=Math.round(+out.market_value||0);move(out,c.id,freeOf(c.gender),0,out.wage||0,'dispensa');rows[rows.length-1].fee=mv;c.budget+=mv;news.push(`🗑️ ${c.name} dispensou ${out.name} (+${X.fmt(mv)}) para abrir vaga.`);}
@@ -103,7 +113,7 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
    if(best&&(best.sc>-3||win.pre)){if(win.pre)win.signed.set(c.id,(win.signed.get(c.id)||0)+1);move(best.p,best.s.id,c.id,best.price,best.wage,best.loan?'empréstimo':isFree(best.s.id)?'livre':'compra',best.loan);}}
   // propostas dos bots para os humanos
   const pend=new Set((await db.query("SELECT player_id FROM offers WHERE room_id=$1 AND status IN ('pending','countered')",[room.id])).rows.map(x=>x.player_id));
-  if(!win.pre)for(const [hc,h] of hum){const club=W.clubs.get(hc);if(!club)continue;const listed=club.squad.filter(p=>(p.listed||p.wants_out)&&!p.shielded&&!AUC.has(p.id));
+  if(!win.pre)for(const [hc,h] of hum){const club=W.clubs.get(hc);if(!club||ELM.has(hc))continue;const listed=club.squad.filter(p=>(p.listed||p.wants_out)&&!p.shielded&&!AUC.has(p.id));
    const tries=(rnd()<(summer?0.6:0.45)?1:0)+(listed.length&&rnd()<0.6?1:0);
    for(let t=0;t<tries;t++){const cand=(club.squad.filter(p=>!pend.has(p.id)&&!p.loan_from)).filter(p=>!p.shielded);if(club.squad.length<=X.MIN_SQ||!cand.length)break;
     const w=cand.map(p=>(p.listed?5:p.wants_out?3:1)*Math.sqrt(p.market_value||1));let x=rnd()*w.reduce((a,b)=>a+b,0),p=cand[0];for(let i=0;i<cand.length;i++){x-=w[i];if(x<=0){p=cand[i];break;}}
@@ -142,7 +152,7 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
  const view=(p,hum)=>({id:p.id,name:p.name,primary_position:p.primary_position,overall:p.overall,potential:p.potential,age:p.age,nationality:p.nationality,market_value:+p.market_value,wage:+p.wage,contract_end:p.contract_end,release_clause:p.release_clause,club_id:p.club_id,club:isFree(p.club_id)?'Livre':clubName(p.club_id),league:L.get(C.get(p.club_id)?.league_id)?.name,manager:hum?.get(p.club_id)?.nick||null,listed:p.listed,shielded:!!p.shielded,wants_out:p.wants_out,morale:p.morale,loan_from:p.loan_from?clubName(p.loan_from):null});
 
  app.get('/api/rooms/:code/market',auth,wrap(async(r,s)=>{const room=await member(r);const comp=await mainComp(pool,room);const win=windowOf(room,comp);let me=null;
-  try{const cid=await myClub(pool,room,r.user.id);const f=await finances(pool,room.id,cid);me={club_id:cid,club:clubName(cid),budget:f.budget,reserved:f.reserved,available:f.available,wage_budget:f.wage_budget,wage_bill:f.wage_bill,squad_size:f.squad.length};}catch(e){}
+  try{const cid=await myClub(pool,room,r.user.id);const f=await finances(pool,room.id,cid);const EL=(await eliminated(pool,room)).get(cid);me={club_id:cid,club:clubName(cid),eliminated:!!EL,elim_reason:EL?.reason||null,budget:f.budget,reserved:f.reserved,available:f.available,wage_budget:f.wage_budget,wage_bill:f.wage_bill,squad_size:f.squad.length};}catch(e){}
   const [cnt]=await q("SELECT count(*) FILTER (WHERE seller_club=$2 AND status='pending')::int received,count(*) FILTER (WHERE buyer_club=$2 AND status IN ('countered','club_accepted'))::int to_act FROM offers WHERE room_id=$1",[room.id,me?.club_id||0]);
   const [tc]=await q('SELECT count(*)::int n FROM transfers WHERE room_id=$1 AND season=$2',[room.id,room.season]);
   s.json({window:win,owner:room.owner_id===r.user.id||!!r.user.admin,me,limits:{min_squad:X.MIN_SQ},counts:{...cnt,season_transfers:tc.n},roles:X.ROLES});}));
@@ -159,16 +169,17 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
    .filter(p=>(!t||p.name.toLowerCase().includes(t)||String(p.nationality||'').toLowerCase().includes(t))&&(!Q.pos||p.primary_position===Q.pos||(Array.isArray(p.positions)?p.positions:(()=>{try{return JSON.parse(p.positions||'[]')}catch(e){return []}})()).includes(Q.pos))&&(!Q.minOvr||p.overall>=+Q.minOvr)&&(!Q.maxOvr||p.overall<=+Q.maxOvr)&&(!Q.minAge||p.age>=+Q.minAge)&&(!Q.maxAge||p.age<=+Q.maxAge)&&(!Q.minPot||(p.potential??p.overall)>=+Q.minPot)&&(!Q.maxPot||(p.potential??p.overall)<=+Q.maxPot)&&(!Q.maxValue||(+p.market_value||0)<=+Q.maxValue)&&(!Q.club||(Q.club==='free'?isFree(p.club_id):p.club_id===+Q.club)))
    .sort((a,b)=>key(a)-key(b)).slice(0,Q.club?60:150);
   if(Q.listed==='1')list=list.filter(p=>p.listed||p.wants_out);
-  s.json(list.map(p=>view(p,hum)));}));
+  const EM=await eliminated(pool,room);s.json(list.map(p=>({...view(p,hum),eliminated:EM.has(p.club_id)})));}));
  app.get('/api/rooms/:code/market/player/:pid',auth,wrap(async(r,s)=>{const room=await member(r);const p=await R.player(pool,room.id,+r.params.pid);if(!p||!inGame(p.id))throw fail('Jogador não encontrado',404);const hum=await humans(pool,room.id);
-  let ctx={};try{const cid=await myClub(pool,room,r.user.id);const mine=await R.squad(pool,room.id,cid,false);const n=(await q('SELECT * FROM negotiations WHERE room_id=$1 AND buyer_club=$2 AND player_id=$3',[room.id,cid,p.id]))[0];
-   ctx={my_club:cid,own:p.club_id===cid,expected_role:p.club_id===cid?null:X.expectedRole(p,mine),blocked:false,club_fails:n?.club_fails||0,player_fails:n?.player_fails||0,watched:!!(await q('SELECT 1 FROM watchlist WHERE room_id=$1 AND user_id=$2 AND player_id=$3',[room.id,r.user.id,p.id])).length};}catch(e){}
+  const EM=await eliminated(pool,room);let ctx={};try{const cid=await myClub(pool,room,r.user.id);const mine=await R.squad(pool,room.id,cid,false);const n=(await q('SELECT * FROM negotiations WHERE room_id=$1 AND buyer_club=$2 AND player_id=$3',[room.id,cid,p.id]))[0];
+   ctx={my_club:cid,own:p.club_id===cid,my_eliminated:EM.has(cid),expected_role:p.club_id===cid?null:X.expectedRole(p,mine),blocked:false,club_fails:n?.club_fails||0,player_fails:n?.player_fails||0,watched:!!(await q('SELECT 1 FROM watchlist WHERE room_id=$1 AND user_id=$2 AND player_id=$3',[room.id,r.user.id,p.id])).length};}catch(e){}
   let imp=null;if(!isFree(p.club_id)){const sq=await R.squad(pool,room.id,p.club_id,false);imp=X.importance(p,sq).k;}
   const hist=await q('SELECT * FROM transfers WHERE room_id=$1 AND player_id=$2 ORDER BY id DESC',[room.id,p.id]);
-  s.json({...view(p,hum),positions:p.positions,stats:p.stats,importance:imp,...ctx,history:hist.map(t=>({...t,...TRX(t),from:clubName(t.from_club),to:clubName(t.to_club)}))});}));
+  s.json({...view(p,hum),club_eliminated:EM.has(p.club_id),positions:p.positions,stats:p.stats,importance:imp,...ctx,history:hist.map(t=>({...t,...TRX(t),from:clubName(t.from_club),to:clubName(t.to_club)}))});}));
  // nova proposta
  app.post('/api/rooms/:code/market/offer',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);const win=await needOpen(c,room);if(await inAuction(c,room,+r.body?.player_id))throw fail('Jogador está no leilão: não pode receber ofertas enquanto o leilão estiver aberto');const buyer=await myClub(c,room,r.user.id);const hum=await humans(c,room.id);
   const pid=+r.body?.player_id,fee=Math.max(0,Math.round(+r.body?.fee||0)),loan=!!r.body?.loan,swap=r.body?.swap_player_id?+r.body.swap_player_id:null;const p=await R.player(c,room.id,pid);if(!p)throw fail('Jogador não encontrado');
+  await noElim(c,room,buyer,[p.club_id]);
   if(!inGame(p.id)||!(LIB.has(p.club_id)||isFree(p.club_id))||!LIB.has(buyer))throw fail('Por enquanto só há transferências entre os 40 clubes da liga');if(loan)throw fail('Empréstimos estão desativados');const lr=loan?Math.round(+r.body?.loan_rounds||0):null;if(loan&&!(lr>=1&&lr<=39))throw fail('Informe por quantas rodadas (1 a 39) é o empréstimo');
   if(r.body?.swap_player_id)throw fail('Troca de jogadores não é mais permitida.');if(p.club_id===buyer)throw fail('Esse jogador já é seu');if(!loan&&!isFree(p.club_id)&&!(fee>0))throw fail('Informe o valor da proposta (maior que zero).');if(p.shielded)throw fail('Jogador blindado: o clube não aceita propostas por ele');capChk(p,fee);const bc=C.get(buyer),sc=C.get(p.club_id);if(sc.gender!==bc.gender)throw fail('Jogador de outra modalidade (masculino/feminino)');
   const f=await finances(c,room.id,buyer);if(fee>f.available||f.available<=0)throw noMoney(fee,f);
@@ -191,7 +202,7 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
   const o=await ins(d.d==='counter'&&!block?'countered':'rejected',{counter:d.counter,msg});return {offer:o,decision:block?'reject':d.d,counter:d.counter,message:msg};}))));
  // responder (vendedor humano a proposta pendente; comprador a contraproposta)
  app.post('/api/rooms/:code/market/offer/:id/respond',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);const win=await needOpen(c,room);const cid=await myClub(c,room,r.user.id);const hum=await humans(c,room.id);
-  if(!(+r.params.id>0))throw fail('Proposta não encontrada',404);const [o]=(await c.query('SELECT * FROM offers WHERE id=$1 AND room_id=$2 FOR UPDATE',[+r.params.id,room.id])).rows;if(!o)throw fail('Proposta não encontrada',404);const act=r.body?.action,nf=Math.round(+r.body?.fee||0);if(act==='counter'&&r.body?.swap_player_id)throw fail('Troca de jogadores não é mais permitida.');if(act==='counter'&&!(nf>0))throw fail('Informe o valor da contraproposta (maior que zero).');const p=await R.player(c,room.id,o.player_id);
+  if(!(+r.params.id>0))throw fail('Proposta não encontrada',404);const [o]=(await c.query('SELECT * FROM offers WHERE id=$1 AND room_id=$2 FOR UPDATE',[+r.params.id,room.id])).rows;if(!o)throw fail('Proposta não encontrada',404);const act=r.body?.action,nf=Math.round(+r.body?.fee||0);if(act==='counter'&&r.body?.swap_player_id)throw fail('Troca de jogadores não é mais permitida.');if(act==='counter'&&!(nf>0))throw fail('Informe o valor da contraproposta (maior que zero).');const p=await R.player(c,room.id,o.player_id);if(act!=='reject')await noElim(c,room,cid,[o.buyer_club===cid?o.seller_club:o.buyer_club]);
   const upd=(st,extra={})=>c.query("UPDATE offers SET status=$2,fee=COALESCE($3,fee),counter_fee=$4,reason=$5,counters=counters+$6,updated_at=now(),history=COALESCE(history,'[]'::jsonb)||$7::jsonb WHERE id=$1 RETURNING *",[o.id,st,extra.fee??null,extra.counter??null,extra.msg||null,extra.inc||0,JSON.stringify((extra.h||[]).map(e=>({...e,at:new Date().toISOString()})))]).then(async x=>st==='club_accepted'?await closeNow(c,room,x.rows[0]):x.rows[0]);
   const SN=clubName(o.seller_club),BN=clubName(o.buyer_club);if(r.body?.action==='counter'){if(!(nf>0))throw fail('Informe o valor da contraproposta');capChk(p,nf);}
   const bump2=()=>c.query('UPDATE rooms SET version=version+1 WHERE id=$1',[room.id]);
@@ -227,7 +238,7 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
   throw fail('Você não pode responder essa proposta agora',403);}))));
  // contrato com o jogador
  app.post('/api/rooms/:code/market/offer/:id/contract',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);await needOpen(c,room);const cid=await myClub(c,room,r.user.id);
-  const [o]=(await c.query("SELECT * FROM offers WHERE id=$1 AND room_id=$2 AND buyer_club=$3 AND status='club_accepted' FOR UPDATE",[+r.params.id,room.id,cid])).rows;if(!o)throw fail('Negociação não está na fase de contrato',404);
+  const [o]=(await c.query("SELECT * FROM offers WHERE id=$1 AND room_id=$2 AND buyer_club=$3 AND status='club_accepted' FOR UPDATE",[+r.params.id,room.id,cid])).rows;if(!o)throw fail('Negociação não está na fase de contrato',404);await noElim(c,room,cid,[o.seller_club]);
   const p=await R.player(c,room.id,o.player_id);if(p.club_id!==o.seller_club)throw fail('O jogador não está mais nesse clube');const wage=Math.round(+r.body?.wage||0),years=Math.min(5,Math.max(1,parseInt(r.body?.years)||3)),role=r.body?.role;
   if(role&&!X.ROLES.includes(role))throw fail('Papel inválido');const f=await finances(c,room.id,cid);const swapW=o.swap_player_id?(f.squad.find(x=>x.id===o.swap_player_id)?.wage||0):0;
   if(+o.fee>f.available+ +o.fee)throw noMoney(+o.fee,{...f,available:f.available+ +o.fee});
@@ -269,6 +280,7 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
  // colocar à venda / liberar
  app.post('/api/rooms/:code/market/list/:pid',auth,wrap(async(r,s)=>{const room=await member(r);const cid=await myClub(pool,room,r.user.id);const p=await R.player(pool,room.id,+r.params.pid);if(p?.club_id!==cid)throw fail('Jogador não é seu');
   const want=r.body?.on!=null?!!r.body.on:!p.listed;
+  if(want)await noElim(pool,room,cid);
   await q('INSERT INTO room_players(room_id,player_id,club_id,listed,shielded) VALUES($1,$2,$3,$4,false) ON CONFLICT(room_id,player_id) DO UPDATE SET listed=$4,shielded=CASE WHEN $4 THEN false ELSE room_players.shielded END',[room.id,p.id,cid,want]);s.json({ok:1,listed:want});}));
  // Blindagem: até 3 por clube; blindado não recebe proposta. Ao blindar, propostas abertas por ele são recusadas (o dinheiro reservado volta ao comprador).
  app.post('/api/rooms/:code/market/shield/:pid',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);const cid=await myClub(c,room,r.user.id);const p=await R.player(c,room.id,+r.params.pid);if(p?.club_id!==cid)throw fail('Jogador não é seu');
@@ -278,13 +290,13 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
   let cancelled=0;if(want){const o=await c.query(`UPDATE offers SET status='rejected' WHERE room_id=$1 AND player_id=$2 AND seller_club=$3 AND status IN ${OPEN} RETURNING id`,[room.id,p.id,cid]);cancelled=o.rowCount;
    if(cancelled)await note(c,room.id,`🛡️ ${p.name} foi blindado pelo ${clubName(cid)}: ${cancelled} proposta(s) recusada(s) e o dinheiro reservado voltou aos compradores.`);}
   return {ok:1,shielded:want,cancelled};}))));
- app.post('/api/rooms/:code/market/release/:pid',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);if(room.status!=='season')throw fail('Só durante a temporada');const cid=await myClub(c,room,r.user.id);const p=await R.player(c,room.id,+r.params.pid);if(p?.club_id!==cid)throw fail('Jogador não é seu');
+ app.post('/api/rooms/:code/market/release/:pid',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);if(room.status!=='season')throw fail('Só durante a temporada');const cid=await myClub(c,room,r.user.id);await noElim(c,room,cid);const p=await R.player(c,room.id,+r.params.pid);if(p?.club_id!==cid)throw fail('Jogador não é seu');
   if(p.loan_from)throw fail('Jogador emprestado não pode ser liberado');const f=await finances(c,room.id,cid);if(f.squad.length-1<X.MIN_SQ)throw fail(`Elenco mínimo de ${X.MIN_SQ} jogadores`);
   const years=Math.max(0,(p.contract_end||room.season)-room.season);const comp=0; // Robson 26/10: sem folha salarial, rescisão não cobra saláriosif(comp>0&&comp>f.available)throw noMoney(comp,f);
   await execute(c,room,{pid:p.id,from:cid,to:freeOf(C.get(cid).gender),fee:0,wage:p.wage,years:0,kind:'rescisão'});await c.query('UPDATE room_clubs SET budget=budget-$3 WHERE room_id=$1 AND club_id=$2',[room.id,cid,comp]);
   await note(c,room.id,`📤 ${clubName(cid)} rescindiu com ${p.name} (multa de ${X.fmt(comp)}). Ele agora é agente livre.`);await c.query('UPDATE rooms SET version=version+1 WHERE id=$1',[room.id]);return {ok:1,cost:comp,message:`Contrato rescindido. Custo: ${X.fmt(comp)} (50% dos salários restantes, até 2 anos).`};}))));
  // dispensa (Zero Clubistas): clube recebe o valor de mercado e o jogador vira agente livre no Mercado
- app.post('/api/rooms/:code/market/dismiss/:pid',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);await needOpen(c,room);const cid=await myClub(c,room,r.user.id);const p=await R.player(c,room.id,+r.params.pid);if(!p||p.club_id!==cid)throw fail('Jogador não é seu');
+ app.post('/api/rooms/:code/market/dismiss/:pid',auth,wrap(async(r,s)=>s.json(await tx(async c=>{const room=await lockRoom(c,r);await needOpen(c,room);const cid=await myClub(c,room,r.user.id);await noElim(c,room,cid);const p=await R.player(c,room.id,+r.params.pid);if(!p||p.club_id!==cid)throw fail('Jogador não é seu');
   if(p.loan_from)throw fail('Jogador emprestado não pode ser dispensado');const f=await finances(c,room.id,cid);if(f.squad.length-1<X.MIN_SQ)throw fail(`Não dá para dispensar: o elenco ficaria abaixo do mínimo de ${X.MIN_SQ} jogadores`);
   const val=Math.round(+p.market_value||0);await execute(c,room,{pid:p.id,from:cid,to:freeOf(C.get(cid).gender),fee:0,wage:p.wage,years:0,kind:'dispensa'});
   await c.query("UPDATE transfers SET fee=$3 WHERE id=(SELECT max(id) FROM transfers WHERE room_id=$1 AND player_id=$2)",[room.id,p.id,val]);
@@ -305,5 +317,5 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
   for(const x of bad)await db.query('UPDATE room_clubs SET penalty_pts=penalty_pts+$3,budget=budget-$4 WHERE room_id=$1 AND club_id=$2',[room.id,x.club_id,x.pts,x.money]);
   await note(db,room.id,bad.length?`⚖️ Punição da pré-temporada (meta de ${PRE_NEED} contratações): `+bad.map(x=>`${x.club} ${x.n}/${PRE_NEED} → -${x.pts} pts e -${X.fmt(x.money)}`).join(' · '):`✅ Todos os clubes cumpriram a meta de ${PRE_NEED} contratações da pré-temporada.`);return bad;}
  app.get('/api/rooms/:code/preseason',auth,wrap(async(r,s)=>{const room=await member(r);const st=await preStatus(pool,room);let me=null;try{const cid=await myClub(pool,room,r.user.id);me=st.find(x=>x.club_id===cid)||null;}catch(e){}s.json({status:room.status,need:PRE_NEED,me,clubs:st,below:st.filter(x=>x.miss)});}));
- return {brt,preStatus,preseasonAI,applyPenalties,PRE_NEED,reservedMap,before,after,onStart,windowOf,mainComp,execute,note,finances};
+ return {eliminated,ELIM_MKT,brt,preStatus,preseasonAI,applyPenalties,PRE_NEED,reservedMap,before,after,onStart,windowOf,mainComp,execute,note,finances};
 };
