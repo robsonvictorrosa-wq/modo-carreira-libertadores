@@ -1,0 +1,18 @@
+{
+ "_doc": "Leilão de fim da fase de liga (lista do Robson, 23/11/2026). id = jogador FC27 reaproveitado (atributos do motor; over/pot exatamente estes). Lance mínimo = 50% do valor de mercado (mesma regra dos outros leilões). Abre 27/11 12:00 e fecha 27/11 21:00 (Brasília), depois da rodada 39. Jogadores do leilão ficam bloqueados no mercado. Cada clube leva no máximo 1. Se o jogador já estiver em clube com técnico humano na LIGA, a migração NÃO o move e NÃO o coloca no leilão.",
+ "room": "LIGA",
+ "label": "Leilão de fim da fase de liga",
+ "players": [
+  {"pos":"GOL","name":"Bono","ovr":82,"pot":82,"id":209981},
+  {"pos":"LD","name":"Coufal","ovr":79,"pot":79,"id":244470},
+  {"pos":"LE","name":"Mauro Júnior","ovr":80,"pot":82,"id":241509},
+  {"pos":"ZAG","name":"Danilo Pereira","ovr":81,"pot":81,"id":200888},
+  {"pos":"ZAG","name":"Nacho Fernández","ovr":81,"pot":81,"id":200724},
+  {"pos":"VOL","name":"Beraldo","ovr":79,"pot":83,"id":279709},
+  {"pos":"MC","name":"Éderson","ovr":80,"pot":83,"id":266866},
+  {"pos":"MEI","name":"Luka Modrić","ovr":84,"pot":84,"id":177003},
+  {"pos":"PE","name":"Galeno","ovr":81,"pot":81,"id":239482},
+  {"pos":"PD","name":"Thauvin","ovr":81,"pot":81,"id":204970},
+  {"pos":"ATA","name":"Zelarayán","ovr":80,"pot":80,"id":215270}
+ ]
+}
