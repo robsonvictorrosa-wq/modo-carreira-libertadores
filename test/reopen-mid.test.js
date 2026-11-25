@@ -29,14 +29,14 @@ assert.match(extras,/closes_at IS NOT NULL AND closes_at>now\(\)/);
 const mkt=fs.readFileSync(path.join(__dirname,'../market.js'),'utf8');
 assert.match(mkt,/paused_for_auction/);
 assert.match(mkt,/if\(win\.paused_for_auction\|\|win\.auction\)return/);
-assert.match(mkt,/if\(room\.auction_open\)return/);
+assert.match(mkt,/if\(auctionPauses\(room\)\)return/);assert.match(mkt,/const auctionPauses=room=>!!room\.auction_open&&room\.mkt_stage!==.end./);
 
 const ui=fs.readFileSync(path.join(__dirname,'../public/zc.js'),'utf8');
 assert.match(ui,/Mercado fechado até o fim do leilão/);
 assert.match(ui,/cal\.auction_open/);
 
 const sw=fs.readFileSync(path.join(__dirname,'../public/sw.js'),'utf8');
-assert.match(sw,/const V='zc-v75'/);
+assert.match(sw,/const V='zc-v76'/);
 
 const mp=fs.readFileSync(path.join(__dirname,'../mp.js'),'utf8');
 assert.match(mp,/migReopenMid2015/);

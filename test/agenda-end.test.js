@@ -25,3 +25,17 @@ assert.match(ex,/stage='end' AND status='open' AND closes_at IS NULL/);
 assert.match(ex,/\(\(AG\.windows\|\|\{\}\)\[st\]\|\|\{\}\)\.market_open\?null/);
 assert.ok(!/27\/11 12:00|27\/11 21:00|28\/11 21:00/.test(ex));
 console.log('ok: janela de fim 25/11 20:00–21:30 (leilão), mercado até 26/11 20:00; mata-mata 27/11 12:00; final 01/12 19:00');
+// Robson 25/11 (t527u): no leilão de fim o mercado segue aberto; nos outros leilões o mercado continua pausado
+{const mk=fs.readFileSync(path.join(root,'market.js'),'utf8');
+ const ap=mk.match(/const auctionPauses=(room=>[^;]*);/);assert.ok(ap,'auctionPauses');const auctionPauses=eval(ap[1]);
+ const wsrc=mk.match(/ function windowOf\(room,comp\)\{[\s\S]*?return \{open:false,stage:st,name:'Mercado fechado',day:0,days:3\};\}/);assert.ok(wsrc,'windowOf');
+ const CAL_LBL={pre:'pré-temporada',mid:'meio da fase de liga',end:'fim da fase de liga'},brt=d=>String(d);
+ const windowOf=eval('('+wsrc[0].trim().replace(/^function windowOf/,'function')+')');
+ const until=new Date(Date.now()+3600e3).toISOString();
+ const we=windowOf({mkt_stage:'end',mkt_state:'market',mkt_until:until,auction_open:true});assert.strictEqual(we.open,true);assert.ok(!we.paused_for_auction);
+ const wm=windowOf({mkt_stage:'mid',mkt_state:'market',mkt_until:until,auction_open:true});assert.strictEqual(wm.open,false);assert.strictEqual(wm.paused_for_auction,true);
+ assert.match(mk,/async function tick\(db,room,win\)\{if\(auctionPauses\(room\)\)return \{paused:1\};/);
+ assert.match(mk,/AND l\.status='open' AND \(r\.auction_open OR/,'jogador de lote aberto segue bloqueado (inAuction)');
+ const zc=fs.readFileSync(path.join(root,'public/zc.js'),'utf8');assert.match(zc,/if\(cal\.auction_open&&cal\.auction_market_open\)return/);
+ assert.match(ex,/auction_market_open:!!room\.auction_open&&st==='end'&&state==='market'/);}
+console.log('ok: mercado aberto durante o leilão de fim; meio segue pausado');

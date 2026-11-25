@@ -22,9 +22,11 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
  // calendário: leilão (admins) -> mercado aberto com prazo (horário de Brasília) -> fechado. Fora disso, fechado.
  const CAL_LBL={pre:'pré-temporada',mid:'meio da fase de liga',end:'fim da fase de liga'};
  const brt=d=>new Date(d).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace(',','');
+ const auctionPauses=room=>!!room.auction_open&&room.mkt_stage!=='end';
  function windowOf(room,comp){const st=room.mkt_stage||(room.status==='lobby'?'pre':null),lb=CAL_LBL[st]||'';
   // Robson 13/11: com leilão reaberto, o mercado fica fechado até o leilão (e as prorrogações de 60s) terminar; propostas pendentes não expiram.
-  if(room.auction_open)return {open:false,auction:true,paused_for_auction:true,stage:st,name:'Mercado fechado até o fim do leilão',until:room.mkt_until?new Date(room.mkt_until).toISOString():null,closes:room.mkt_until?brt(room.mkt_until):null,day:0,days:3};
+  // Robson 25/11: no leilão de fim da fase de liga o mercado segue aberto (só os jogadores dos lotes abertos ficam bloqueados, via inAuction)
+  if(auctionPauses(room))return {open:false,auction:true,paused_for_auction:true,stage:st,name:'Mercado fechado até o fim do leilão',until:room.mkt_until?new Date(room.mkt_until).toISOString():null,closes:room.mkt_until?brt(room.mkt_until):null,day:0,days:3};
   const u=room.mkt_until?new Date(room.mkt_until):null;
   if(room.mkt_state==='market'&&u&&u>Date.now())return {open:true,stage:st,name:`Mercado aberto até ${brt(u)}`,until:u.toISOString(),closes:brt(u),day:0,days:3};
   return {open:false,stage:st,name:'Mercado fechado',day:0,days:3};}
@@ -72,7 +74,7 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R})=>{
   await note(db,room.id,out?`😠 ${p.name} ficou insatisfeito por não ir para o ${buyer.name} e pediu para sair do ${seller.name}.`:`😕 A moral de ${p.name} caiu após a recusa da proposta do ${buyer.name}.`,hum?.get(o.seller_club)?.user_id);}
  // ---------- tick dos bots (um "dia" de janela) ----------
  const SEC_TARGET={GK:3,DEF:8,MID:8,ATT:5};
- async function tick(db,room,win){if(room.auction_open)return {paused:1};const day=room.market_day;const hum=await humans(db,room.id);const rnd=Math.random;const W=await R.world(db,room.id);const AUC=new Set((await db.query("SELECT l.player_id FROM auction_lots l JOIN rooms r ON r.id=l.room_id WHERE l.room_id=$1 AND l.season=$2 AND l.status='open' AND (r.auction_open OR (l.stage='surpresa' AND now()>=COALESCE(l.opens_at,now()) AND now()<COALESCE(l.closes_at,now()+interval '1 day')))",[room.id,room.season])).rows.map(x=>+x.player_id));// Robson 04/11: IA pula jogadores em leilão aberto
+ async function tick(db,room,win){if(auctionPauses(room))return {paused:1};const day=room.market_day;const hum=await humans(db,room.id);const rnd=Math.random;const W=await R.world(db,room.id);const AUC=new Set((await db.query("SELECT l.player_id FROM auction_lots l JOIN rooms r ON r.id=l.room_id WHERE l.room_id=$1 AND l.season=$2 AND l.status='open' AND (r.auction_open OR (l.stage='surpresa' AND now()>=COALESCE(l.opens_at,now()) AND now()<COALESCE(l.closes_at,now()+interval '1 day')))",[room.id,room.season])).rows.map(x=>+x.player_id));// Robson 04/11: IA pula jogadores em leilão aberto
 
   // ofertas vencidas
   // Robson 27/10: proposta a clube sem técnico fica pendente; quando um técnico assume, ganha prazo novo a partir de hoje
