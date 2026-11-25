@@ -42,8 +42,8 @@ const prev=new Set([...pre.players,...mid.players,...sur.players].map(p=>p.id).f
 for(const p of end.players)assert.ok(!prev.has(p.id),p.name+' não pode repetir leilão anterior');
 
 assert.strictEqual(ag.windows.end.after_round,39);
-assert.strictEqual(ag.windows.end.auction_start,'2026-11-27T12:00:00-03:00');
-assert.strictEqual(ag.windows.end.auction_close,'2026-11-27T21:00:00-03:00');
+assert.strictEqual(ag.windows.end.auction_start,'2026-11-25T20:00:00-03:00');
+assert.strictEqual(ag.windows.end.auction_close,'2026-11-25T21:30:00-03:00');
 
 const pct=lib.auction?.min_bid_pct??.5;
 assert.strictEqual(pct,0.5);
