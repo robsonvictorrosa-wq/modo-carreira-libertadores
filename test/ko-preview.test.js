@@ -104,6 +104,6 @@ assert.ok(!/O mata-mata começa depois da 39ª rodada/.test(JSON.stringify(bd)))
 const fs=require('fs'),path=require('path');
 const lib=fs.readFileSync(path.join(__dirname,'../public/lib.js'),'utf8');
 assert.match(lib,/d\.league_done/);assert.match(lib,/d\.note/);assert.match(lib,/prévia/);
-assert.match(fs.readFileSync(path.join(__dirname,'../public/zc.js'),'utf8'),/m\.preview\?'Prévia'/);
+const zc=fs.readFileSync(path.join(__dirname,'../public/zc.js'),'utf8');assert.strictEqual((zc.match(/m\.preview\?'Prévia'/g)||[]).length,2);
 assert.match(fs.readFileSync(path.join(__dirname,'../public/sw.js'),'utf8'),/const V='zc-v77'/);
 console.log('ok: prévia do mata-mata (playoffs=koMatches, oitavas reclassificadas, reais substituem a prévia)');
