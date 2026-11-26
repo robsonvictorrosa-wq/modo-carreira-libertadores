@@ -51,10 +51,66 @@ function decideTie(ms,last,r=Math.random){const a=last.home,b=last.away;let ga=0
 // Eliminado = (a) fase de liga encerrada (todos os jogos da liga disputados) e posição final > PLAYIN_TO (25º–40º),
 // usando a mesma tabela (com punições) que monta os playoffs; ou (b) perdeu um confronto de mata-mata (jogo decisivo com winner definido).
 // Retorna Map clube -> {stage, pos?, reason}. Temporada nova (competição nova) = ninguém eliminado.
+function leagueFinished(matches){const ms=matches||[];const lg=ms.filter(m=>(m.stage||'league')==='league');const LR=LEAGUE_ROUNDS();
+ return ms.some(m=>m.stage&&m.stage!=='league')||(lg.length>0&&lg.every(m=>m.played)&&lg.some(m=>+m.round===LR));}
 function eliminatedFrom(matches,clubIds,nameOf=id=>String(id),pen){const out=new Map();const ms=matches||[];
- const lg=ms.filter(m=>(m.stage||'league')==='league');const LR=LEAGUE_ROUNDS();
- const leagueDone=ms.some(m=>m.stage&&m.stage!=='league')||(lg.length>0&&lg.every(m=>m.played)&&lg.some(m=>+m.round===LR));
- if(leagueDone)for(const t of standings(lg,clubIds,nameOf,pen))if(t.pos>CFG.PLAYIN_TO)out.set(t.club_id,{stage:'league',pos:t.pos,reason:`${t.pos}º na fase de liga (só até o ${CFG.PLAYIN_TO}º se classifica)`});
+ const lg=ms.filter(m=>(m.stage||'league')==='league');
+ if(leagueFinished(ms))for(const t of standings(lg,clubIds,nameOf,pen))if(t.pos>CFG.PLAYIN_TO)out.set(t.club_id,{stage:'league',pos:t.pos,reason:`${t.pos}º na fase de liga (só até o ${CFG.PLAYIN_TO}º se classifica)`});
  for(const m of ms){if(!m.winner||(m.stage||'league')==='league')continue;const loser=+m.winner===+m.home?m.away:m.home;if(loser!=null&&!out.has(loser))out.set(loser,{stage:m.stage,reason:'eliminado '+({playin:'nos playoffs',r16:'nas oitavas de final',qf:'nas quartas de final',sf:'na semifinal',final:'na final'}[m.stage]||'no mata-mata')});}
  return out;}
-module.exports={eliminatedFrom,CFG,CF,get CLUBS(){return CLUBS},loadClubs,virtualSquad,STAGE_NAMES,plan,LEAGUE_ROUNDS,TURNO1_END,standings,penalties,koMatches,winners,decideTie,BRACKET};
+// Robson 26/11: prévia do mata-mata depois da fase de liga, sem inserir jogos no banco.
+// Playoffs: mesmos pares de koMatches (9×24, 10×23…; ida na casa do pior).
+// Oitavas: os 16 classificados são RECLASSIFICADOS pela campanha da liga (1×16, 8×9, 4×13, 5×12, 2×15, 7×10, 3×14, 6×11).
+// Enquanto os playoffs não terminam, 1º–8º já entram no chaveamento e 9º–16º são os vencedores dos playoffs (melhor a pior campanha).
+// Quartas/semi/final seguem o chaveamento fixo (vencedores de confrontos vizinhos; 1 e 2 só se cruzam na final).
+// Jogos reais de uma fase substituem a prévia dessa fase, sem duplicar.
+const RESEED_NOTE='Nas oitavas os 16 classificados são reordenados pela campanha da fase de liga: 1º×16º, 8º×9º, 4º×13º, 5º×12º, 2º×15º, 7º×10º, 3º×14º e 6º×11º. O adversário de cada vencedor dos playoffs só fecha quando os 8 confrontos terminarem.';
+function seedHint(seed){if(seed<=CFG.DIRECT)return null;if(seed===CFG.DIRECT+1)return 'melhor campanha entre os vencedores dos playoffs';if(seed===CFG.DIRECT*2)return 'pior campanha entre os vencedores dos playoffs';return 'vencedor dos playoffs, reclassificado pela campanha da liga';}
+function bracketData(matches,clubIds,nameOf=id=>String(id),pen){const ms=matches||[];const lg=ms.filter(m=>(m.stage||'league')==='league');
+ const table=standings(lg,clubIds,nameOf,pen);const rank=new Map(table.map(t=>[t.club_id,t.pos]));const byPos=table.map(t=>t.club_id);
+ const played=ms.filter(m=>m.played);const real=ms.filter(m=>m.stage&&m.stage!=='league');const bySt={};for(const m of real)(bySt[m.stage]??=[]).push(m);
+ const done=leagueFinished(ms);const steps=plan();const roundOf=(st,leg)=>(steps.find(s=>s.stage===st&&s.leg===leg)||{}).round||null;
+ const two=st=>st==='playin'?CFG.PLAYIN_TWO_LEGS:(st==='final'?!CFG.FINAL_SINGLE:CFG.KO_TWO_LEGS);
+ const nm=id=>id==null?null:nameOf(id);
+ const fmt=(m,preview)=>({id:preview?null:m.id||null,round:m.round||roundOf(m.stage,m.leg),home:m.home??null,away:m.away??null,
+  home_name:m.home_name||(m.home!=null?nm(m.home):m.home_label||'A definir'),away_name:m.away_name||(m.away!=null?nm(m.away):m.away_label||'A definir'),
+  home_pos:m.home!=null?rank.get(m.home)||null:null,away_pos:m.away!=null?rank.get(m.away)||null:null,
+  home_seed:m.home_seed||null,away_seed:m.away_seed||null,home_hint:m.home_hint||null,away_hint:m.away_hint||null,
+  hg:preview?null:(m.hg??null),ag:preview?null:(m.ag??null),played:preview?false:!!m.played,pens:preview?null:m.pens||null,
+  stage:m.stage,leg:m.leg,tie:m.tie,neutral:!!m.neutral,preview:!!preview,winner:preview?null:m.winner||null});
+ const fillVolta=(ties,stage)=>{if(!two(stage))return ties;for(const t of ties){const l1=t.legs.find(l=>l.leg===1);if(l1&&!t.legs.some(l=>l.leg===2))t.legs.push(fmt({home:l1.away,away:l1.home,home_name:l1.away_name,away_name:l1.home_name,home_seed:l1.away_seed,away_seed:l1.home_seed,home_hint:l1.away_hint,away_hint:l1.home_hint,stage,leg:2,tie:t.tie,neutral:false},true));}return ties;};
+ const tiesFromReal=(arr,stage)=>{const T={};for(const m of [...arr].sort((a,b)=>(a.leg||0)-(b.leg||0)||(+a.id||0)-(+b.id||0))){const t=T[m.tie]??={tie:m.tie,preview:false,legs:[]};t.legs.push(fmt(m,false));if(m.winner){t.winner=m.winner;t.winner_name=nm(m.winner);t.pens=m.pens;}}return fillVolta(Object.values(T).sort((a,b)=>a.tie-b.tie),stage);};
+ const tiesFromGames=(games,stage)=>{const T={};for(const g of games){const t=T[g.tie]??={tie:g.tie,preview:true,legs:[]};t.legs.push(fmt({...g,stage,round:roundOf(stage,g.leg||1)},true));
+  if(two(stage)&&!games.some(x=>x.tie===g.tie&&x.leg===2))t.legs.push(fmt({home:g.away,away:g.home,home_name:g.away_name,away_name:g.home_name,home_label:g.away_label,away_label:g.home_label,home_seed:g.away_seed,away_seed:g.home_seed,home_hint:g.away_hint,away_hint:g.home_hint,stage,leg:2,tie:g.tie,neutral:false},true));}
+  return Object.values(T).sort((a,b)=>a.tie-b.tie);};
+ const expected={playin:(CFG.PLAYIN_TO-CFG.PLAYIN_FROM+1)/2,r16:8,qf:4,sf:2,final:1};
+ const playinReady=winners(played,'playin').length===expected.playin;
+ function seedSide(seed){if(seed<=CFG.DIRECT){const id=byPos[seed-1];return {club:id,name:nm(id),seed,hint:null,known:true};}
+  return {club:null,name:seed+'º classificado',seed,hint:seedHint(seed),known:false};}
+ const singleOf=stage=>stage==='playin'?!CFG.PLAYIN_TWO_LEGS:(stage==='final'?CFG.FINAL_SINGLE:!CFG.KO_TWO_LEGS);
+ function pairSeeds(a,b,tie,stage){const [best,worst]=a.seed<b.seed?[a,b]:[b,a];const H=singleOf(stage)?best:worst,A=singleOf(stage)?worst:best;
+  return {home:H.club,away:A.club,home_name:H.name,away_name:A.name,home_label:H.known?null:H.name,away_label:A.known?null:A.name,home_seed:H.seed,away_seed:A.seed,home_hint:H.hint,away_hint:A.hint,stage,leg:1,tie,neutral:stage==='final'&&singleOf(stage)};}
+ function pairKnown(x,y,tie,stage){const [b,w]=rank.get(x)<rank.get(y)?[x,y]:[y,x];return singleOf(stage)?{home:b,away:w,stage,leg:1,tie,neutral:stage==='final'}:{home:w,away:b,stage,leg:1,tie};}
+ const stages=[];
+ if(done||bySt.playin){stages.push({key:'playin',name:STAGE_NAMES.playin,preview:!bySt.playin,ties:bySt.playin?tiesFromReal(bySt.playin,'playin'):tiesFromGames(koMatches({stage:'playin',leg:1},{rank,prev:played}),'playin')});}
+ if(done||bySt.r16){let r16ties;if(bySt.r16)r16ties=tiesFromReal(bySt.r16,'r16');else if(playinReady)r16ties=tiesFromGames(koMatches({stage:'r16',leg:1},{rank,prev:played}),'r16');
+  else r16ties=tiesFromGames(BRACKET.reduce((o,_,i,a)=>{if(i%2===0)o.push(pairSeeds(seedSide(a[i]),seedSide(a[i+1]),i/2,'r16'));return o;},[]),'r16');
+  stages.push({key:'r16',name:STAGE_NAMES.r16,preview:!bySt.r16,reseed:true,ties:r16ties});}
+ const fromOf={qf:'r16',sf:'qf',final:'sf'};
+ for(const st of ['qf','sf','final']){if(!(done||bySt[st]))continue;
+  let ties;if(bySt[st])ties=tiesFromReal(bySt[st],st);
+  else{const need=expected[fromOf[st]];const w=winners(played,fromOf[st]);
+   if(w.length===need)ties=tiesFromGames(koMatches({stage:st,leg:1},{rank,prev:played}),st);
+   else{const prevSt=stages.find(s=>s.key===fromOf[st]);const pt=prevSt?prevSt.ties:[];
+    const label=t=>{if(t.winner_name)return t.winner_name;const l=t.legs[0]||{};const sides=[{n:l.home_name,s:l.home_seed||l.home_pos||99},{n:l.away_name,s:l.away_seed||l.away_pos||99}].sort((a,b)=>a.s-b.s);return 'Venc. '+(sides[0].n||'?')+' × '+(sides[1].n||'?');};
+    ties=[];for(let i=0;i<pt.length;i+=2){const A=pt[i],B=pt[i+1];if(!A||!B)continue;
+     const la=A.winner?nm(A.winner):label(A),lb=B.winner?nm(B.winner):label(B);
+     const g={home:A.winner||null,away:B.winner||null,home_name:la,away_name:lb,home_label:A.winner?null:la,away_label:B.winner?null:lb,stage:st,leg:1,tie:i/2,neutral:st==='final'};
+     if(A.winner&&B.winner){const gs=pairKnown(A.winner,B.winner,i/2,st);Object.assign(g,{home:gs.home,away:gs.away,home_name:nm(gs.home),away_name:nm(gs.away),home_label:null,away_label:null,neutral:!!gs.neutral});}
+     ties.push(...tiesFromGames([g],st));}}}
+  stages.push({key:st,name:STAGE_NAMES[st],preview:!bySt[st],ties});}
+ return {league_done:done,note:done?RESEED_NOTE:null,stages,table};}
+function previewGames(step,ctx){const {rank,prev,nameOf=id=>String(id)}=ctx;if(!step||step.stage==='league')return [];
+ const bd=bracketData(ctx.matches||prev,ctx.clubIds||[...rank.keys()],nameOf,ctx.pen);const st=bd.stages.find(s=>s.key===step.stage);if(!st)return [];
+ return st.ties.flatMap(t=>t.legs.filter(l=>l.leg===step.leg)).map(l=>({...l,round:step.round||l.round}));}
+module.exports={eliminatedFrom,leagueFinished,bracketData,previewGames,RESEED_NOTE,CFG,CF,get CLUBS(){return CLUBS},loadClubs,virtualSquad,STAGE_NAMES,plan,LEAGUE_ROUNDS,TURNO1_END,standings,penalties,koMatches,winners,decideTie,BRACKET};

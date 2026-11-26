@@ -49,6 +49,6 @@ const room={id:77,season:2026,market_day:1};
  assert(/ELM\.has\(c\.id\)/.test(mk)&&/ELM\.has\(p\.club_id\)/.test(mk)&&/ELM\.has\(hc\)/.test(mk),'IA não negocia com eliminados');
  assert(/Seu clube foi eliminado: não pode participar do leilão\./.test(ex),'lance bloqueado');
  assert((ex.match(/ELM\.has\(b\.club_id\)/g)||[]).length>=3,'resolução dos leilões ignora lances de eliminados');
- const sw=fs.readFileSync(path.join(__dirname,'../public/sw.js'),'utf8');assert(/zc-v76/.test(sw));
+ const sw=fs.readFileSync(path.join(__dirname,'../public/sw.js'),'utf8');assert(/zc-v77/.test(sw));
  console.log('ok: eliminados (25º–40º ao fim da liga + perdedores do mata-mata) fora do leilão e do mercado');
 })().catch(e=>{console.error(e);process.exit(1)});

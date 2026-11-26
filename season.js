@@ -43,11 +43,14 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R,M})=>{L.loadClubs(u
  async function fixtures(roomId){const [x]=(await q('SELECT id,status,fixtures FROM rooms WHERE id=$1',[roomId]));if(x.fixtures)return x.fixtures;
   const avg=new Map();for(const cid of L.CLUBS){const sq=(await R.squad(pool,roomId,cid,false)).map(p=>+p.overall||0).sort((a,b)=>b-a).slice(0,18);avg.set(cid,sq.reduce((a,b)=>a+b,0)/(sq.length||1));}
   const rounds=require('./leaguesched').leagueSchedule(L.CLUBS,avg,20261026);await q('UPDATE rooms SET fixtures=$2,version=version+1 WHERE id=$1 AND fixtures IS NULL',[roomId,JSON.stringify(rounds)]);return (await q('SELECT fixtures FROM rooms WHERE id=$1',[roomId]))[0].fixtures;}
- const FXC=new Map();app.get('/api/rooms/:code/zc/fixtures',auth,wrap(async(r,s)=>{const room=await member(r);let rounds;const ck=room.id+':'+room.version,hit=FXC.get(room.id);if(hit&&hit.k===ck&&Date.now()-hit.t<60e3)return s.json(hit.v);const _j=s.json.bind(s);s.json=v=>{FXC.set(room.id,{k:ck,t:Date.now(),v});return _j(v)};
+ const FXC=new Map();app.get('/api/rooms/:code/zc/fixtures',auth,wrap(async(r,s)=>{const room=await member(r);let rounds,ms=[];const ck=room.id+':'+room.version,hit=FXC.get(room.id);if(hit&&hit.k===ck&&Date.now()-hit.t<60e3)return s.json(hit.v);const _j=s.json.bind(s);s.json=v=>{FXC.set(room.id,{k:ck,t:Date.now(),v});return _j(v)};
+  const nm=id=>id==null?'A definir':(club(id)?.name||'A definir');
   if(room.status==='lobby')rounds=(await fixtures(room.id)).map((g,i)=>g.map(([h,a])=>({home:h,away:a})));
-  else{const [comp]=await q('SELECT id FROM competitions WHERE room_id=$1 AND season=$2 ORDER BY id LIMIT 1',[room.id,room.season]);const ms=comp?await q('SELECT id,round,home,away,hg,ag,played,pens FROM matches WHERE comp_id=$1 ORDER BY round,id',[comp.id]):[];rounds=[];for(const m of ms)(rounds[m.round-1]??=[]).push(m);rounds=[...rounds].map(x=>x||[]);}
-  const nm=id=>club(id)?.name||'A definir';
-  s.json({status:room.status,rounds:PLAN.map((st,i)=>({round:i+1,stage:st.stage,label:st.label||st.name||null,at:slotAt(i+1),win:Object.entries(AGZ.windows||{}).filter(([,w])=>w.after_round===i+1).map(([k,w])=>({stage:k,...w}))[0]||null,games:(rounds[i]||[]).map(g=>({...g,home_name:nm(g.home),away_name:nm(g.away)}))}))});}));
+  else{const [comp]=await q('SELECT id FROM competitions WHERE room_id=$1 AND season=$2 ORDER BY id LIMIT 1',[room.id,room.season]);ms=comp?await q('SELECT id,round,home,away,hg,ag,played,pens,stage,leg,tie,winner,neutral FROM matches WHERE comp_id=$1 ORDER BY round,id',[comp.id]):[];rounds=[];for(const m of ms)(rounds[m.round-1]??=[]).push(m);rounds=[...rounds].map(x=>x||[]);
+   if(L.leagueFinished(ms)){const pen=await penMap(pool,room.id);
+    for(const st of PLAN){if(st.stage==='league')continue;const i=st.round-1;if((rounds[i]||[]).some(g=>g.id))continue;
+     const pv=L.previewGames(st,{matches:ms,clubIds:L.CLUBS,nameOf:nm,pen,prev:ms.filter(x=>x.played)});if(pv.length)rounds[i]=pv;}}}
+  s.json({status:room.status,note:L.leagueFinished(ms)?L.RESEED_NOTE:null,rounds:PLAN.map((st,i)=>({round:i+1,stage:st.stage,label:st.label||st.name||null,at:slotAt(i+1),win:Object.entries(AGZ.windows||{}).filter(([,w])=>w.after_round===i+1).map(([k,w])=>({stage:k,...w}))[0]||null,games:(rounds[i]||[]).map(g=>({...g,home_name:g.home_name||nm(g.home),away_name:g.away_name||nm(g.away)}))}))});}));
  // ===== Agenda automática: inicia a temporada antes do 1º jogo e simula cada rodada no horário =====
  let agBusy=false;async function agendaJogos(){if(agBusy)return;agBusy=true;try{const [room]=await q('SELECT * FROM rooms WHERE code=$1',[AGZ.room]);if(!room)return;const now=Date.now();
   if(room.status==='lobby'){if(!room.fixtures)await fixtures(room.id);if(now>=Date.parse(slotAt(1))-10*60e3){try{await startSeason(room);console.log('agenda: temporada iniciada');}catch(e){console.error('agenda start',e.message);}}return;}
@@ -71,9 +74,12 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R,M})=>{L.loadClubs(u
   s.json({comp,rows,view:['home','away','turno1','turno2'].includes(view)?view:'geral',meta:{league_rounds:lr,turno1_end:t1,turno1:`1–${t1}`,turno2:`${t1+1}–${lr}`}});}));
 
  app.get('/api/rooms/:code/comp/:id/fixtures',auth,wrap(async(r,s)=>{const room=await member(r);const [comp]=await q('SELECT * FROM competitions WHERE id=$1 AND room_id=$2',[r.params.id,room.id]);if(!comp)throw fail('Competição não encontrada',404);
-  const round=+r.query.round||Math.max(1,comp.current_round);const ms=await q('SELECT id,round,home,away,hg,ag,played,stage,leg,tie,winner,pens,neutral FROM matches WHERE comp_id=$1 AND round=$2 ORDER BY tie NULLS LAST,id',[comp.id,round]);
+  const round=+r.query.round||Math.max(1,comp.current_round);let ms=await q('SELECT id,round,home,away,hg,ag,played,stage,leg,tie,winner,pens,neutral FROM matches WHERE comp_id=$1 AND round=$2 ORDER BY tie NULLS LAST,id',[comp.id,round]);
   const hum=new Map((await q('SELECT m.club_id,u.nick FROM room_managers m JOIN users u ON u.id=m.user_id WHERE room_id=$1',[room.id])).map(x=>[x.club_id,x.nick]));
-  s.json({comp,round,step:stepOf(round),plan:PLAN,stages:L.STAGE_NAMES,matches:ms.map(m=>({...m,home_name:club(m.home).name,away_name:club(m.away).name,home_mgr:hum.get(m.home)||null,away_mgr:hum.get(m.away)||null}))});}));
+  const nm=id=>id==null?'A definir':(club(id)?.name||'A definir');
+  if(!ms.length){const all=await q('SELECT id,round,home,away,hg,ag,played,stage,leg,tie,winner,pens,neutral FROM matches WHERE comp_id=$1',[comp.id]);const step=stepOf(round);
+   if(step&&step.stage!=='league'&&L.leagueFinished(all))ms=L.previewGames(step,{matches:all,clubIds:L.CLUBS,nameOf:nm,pen:await penMap(pool,room.id),prev:all.filter(x=>x.played)});}
+  s.json({comp,round,step:stepOf(round),plan:PLAN,stages:L.STAGE_NAMES,matches:ms.map(m=>({...m,home_name:m.home_name||nm(m.home),away_name:m.away_name||nm(m.away),home_mgr:m.home!=null?hum.get(m.home)||null:null,away_mgr:m.away!=null?hum.get(m.away)||null:null}))});}));
 
  app.get('/api/rooms/:code/comp/:id/scorers',auth,wrap(async(r,s)=>{const room=await member(r);const [comp]=await q('SELECT id FROM competitions WHERE id=$1 AND room_id=$2',[r.params.id,room.id]);if(!comp)throw fail('Competição não encontrada',404);
   const name=id=>vname(id)||uni.prepare('SELECT name,primary_position FROM players WHERE id=?').get(id)||{};/* Robson 04/11: mostra o clube ATUAL (elenco da sala; senão clube base), não o do último jogo */const CUR=new Map((await q('SELECT player_id,club_id FROM room_players WHERE room_id=$1 AND club_id IS NOT NULL',[room.id])).map(y=>[+y.player_id,+y.club_id]));const curClub=id=>CUR.get(+id)??uni.prepare('SELECT club_id FROM players WHERE id=?').get(+id)?.club_id;
@@ -89,9 +95,9 @@ module.exports=({app,uni,q,pool,auth,wrap,fail,member,bump,R,M})=>{L.loadClubs(u
    out.strength={home:await side(m.home),away:await side(m.away)};out.strength_live=true;}
   s.json(out);}));
  app.get('/api/rooms/:code/comp/:id/bracket',auth,wrap(async(r,s)=>{const room=await member(r);const [comp]=await q('SELECT * FROM competitions WHERE id=$1 AND room_id=$2',[r.params.id,room.id]);if(!comp)throw fail('Competição não encontrada',404);
-  const ms=await q("SELECT id,round,home,away,hg,ag,played,stage,leg,tie,winner,pens,neutral FROM matches WHERE comp_id=$1 AND stage<>'league' ORDER BY round,tie",[comp.id]);
-  const st={};for(const m of ms){const k=m.stage;(st[k]??={name:L.STAGE_NAMES[k],ties:{}});const t=st[k].ties[m.tie]??={tie:m.tie,legs:[]};t.legs.push({...m,home_name:club(m.home).name,away_name:club(m.away).name});if(m.winner){t.winner=m.winner;t.winner_name=club(m.winner).name;t.pens=m.pens;}}
-  s.json({comp,cfg:L.CFG,champion:comp.champion?club(comp.champion).name:null,stages:Object.entries(st).map(([k,v])=>({key:k,name:v.name,ties:Object.values(v.ties)})),clubs:L.CLUBS.length});}));
+  const ms=await q('SELECT id,round,home,away,hg,ag,played,stage,leg,tie,winner,pens,neutral FROM matches WHERE comp_id=$1 ORDER BY round,tie,id',[comp.id]);
+  const bd=L.bracketData(ms,L.CLUBS,id=>club(id)?.name||'A definir',await penMap(pool,room.id));
+  s.json({comp,cfg:L.CFG,champion:comp.champion?club(comp.champion).name:null,league_done:bd.league_done,note:bd.note,stages:bd.stages,clubs:L.CLUBS.length});}));
 
  const KIT=require('./kit');
  app.get('/api/rooms/:code/lineup',auth,wrap(async(r,s)=>{const room=await member(r);const [me]=await q('SELECT club_id FROM room_managers WHERE room_id=$1 AND user_id=$2',[room.id,r.user.id]);if(!me.club_id)throw fail('Escolha um clube');
